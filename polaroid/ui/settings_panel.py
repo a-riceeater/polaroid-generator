@@ -170,8 +170,7 @@ class SettingsPanel(QScrollArea):
         self.lay.addWidget(_section("Borders"))
         self.unit = _combo({"pct": "Percent", "px": "Pixels"})
         self.unit.setToolTip("Percent: relative to the photo's shorter side, consistent across"
-                             " images.
-Pixels: absolute, measured at output resolution.")
+                             " images.\nPixels: absolute, measured at output resolution.")
         self.unit.currentIndexChanged.connect(self._on_unit)
         self.lay.addLayout(_row("Units", self.unit))
         self.border_top = SliderRow("Top border", 0, 60)
