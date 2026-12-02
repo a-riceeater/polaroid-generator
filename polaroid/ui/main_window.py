@@ -156,3 +156,151 @@ class MainWindow(QMainWindow):
         self.preview.zoomed.connect(self._on_zoom_factor)
         self.preview.resetCrop.connect(self._on_crop_reset)
         self.preview.resized.connect(self._on_preview_resized)
+
+    # --- adding / removing images -------------------------------------------
+    def add_files_dialog(self):
+        exts = " ".join(f"*{e}" for e in sorted(SUPPORTED_EXTENSIONS))
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Add images", self._last_dir(), f"Images ({exts});;All files (*)")
+        self.add_paths(files)
+
+    def add_folder_dialog(self):
+        folder = QFileDialog.getExistingDirectory(self, "Add folder", self._last_dir())
+        if folder:
+            self.add_paths([folder])
+
+    def _last_dir(self) -> str:
+        item = self._current_item()
+        return str(Path(item.path).parent) if item else str(Path.home())
+
+    def add_paths(self, paths: list[str]):
+        """Add files and folders (folders are scanned per the recursive option)."""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        added = skipped = 0
+        try:
+            for p in paths:
+                if os.path.isdir(p):
+                    root = os.path.abspath(p)
+                    for f in scan_folder(p, self.output.recursive):
+                        added += self._add_one(f, root)
+                elif os.path.isfile(p) and is_supported(p):
+                    added += self._add_one(p, None)
+                else:
+                    skipped += 1
+        finally:
+            QApplication.restoreOverrideCursor()
+        msg = f"Added {added} image{'s' if added != 1 else ''}"
+        if skipped:
+            msg += f" · skipped {skipped} unsupported"
+        self._status(msg)
+        if added and not self.list.selectedItems():
+            self.list.setCurrentRow(self.list.count() - added)
+        self._update_buttons()
+
+    def _add_one(self, path: str, root: str | None) -> int:
+        key = _norm(path)
+        if key in self.items:
+            return 0
+        item = Item(os.path.abspath(path), root)
+        self.items[key] = item
+        li = QListWidgetItem(self._placeholder_icon(), self._item_text(item))
+        li.setData(KEY_ROLE, key)
+        li.setToolTip(item.path)
+        li.setSizeHint(QSize(0, 92))
+        self.list.addItem(li)
+
+        task = ThumbnailTask(key, item.path)
+        task.signals.done.connect(self._on_thumb)
+        task.signals.failed.connect(self._on_thumb_failed)
+        self._start(self.thumb_pool, task)
+        return 1
+
+    def _start(self, pool: QThreadPool, task):
+        self._tasks.add(task)
+        task.signals.done.connect(lambda *_: self._tasks.discard(task))
+        task.signals.failed.connect(lambda *_: self._tasks.discard(task))
+        pool.start(task)
+
+    def _placeholder_icon(self) -> QIcon:
+        pm = QPixmap(64, 72)
+        pm.fill(Qt.GlobalColor.transparent)
+        return QIcon(pm)
+
+    def _item_text(self, item: Item) -> str:
+        ext = Path(item.path).suffix.lstrip(".").upper()
+        detail = ext
+        if item.error:
+            detail = "Unreadable"
+        elif item.info:
+            detail = f"{ext} · {item.info.width}×{item.info.height}"
+        if item.override is not None:
+            detail += " · custom"
+        return f"{Path(item.path).stem}\n{detail}"
+
+    def _list_item(self, key: str) -> QListWidgetItem | None:
+        for i in range(self.list.count()):
+            li = self.list.item(i)
+            if li.data(KEY_ROLE) == key:
+                return li
+        return None
+
+    def _refresh_item_text(self, key: str):
+        li, item = self._list_item(key), self.items.get(key)
+        if li and item:
+            li.setText(self._item_text(item))
+
+    def _on_thumb(self, payload):
+        key, info, qimg = payload
+        item = self.items.get(key)
+        if item is None:
+            return
+        item.info = info
+        li = self._list_item(key)
+        if li:
+            li.setIcon(QIcon(QPixmap.fromImage(qimg)))
+            li.setText(self._item_text(item))
+        if item is self._current_item():
+            self._schedule_preview()
+
+    def _on_thumb_failed(self, key, message):
+        item = self.items.get(key)
+        if item is None:
+            return
+        item.error = message
+        self._refresh_item_text(key)
+        li = self._list_item(key)
+        if li:
+            li.setToolTip(f"{item.path}\n{message}")
+        if item is self._current_item():
+            self.preview.clear(f"Cannot read {item.name}\n{message}")
+
+    def remove_selected(self):
+        rows = sorted((self.list.row(li) for li in self.list.selectedItems()), reverse=True)
+        for row in rows:
+            li = self.list.takeItem(row)
+            key = li.data(KEY_ROLE)
+            item = self.items.pop(key, None)
+            if item:
+                self._preview_cache.pop(item.path, None)
+        if rows and self.list.count():
+            self.list.setCurrentRow(min(rows[-1], self.list.count() - 1))
+        self._on_selection()
+        self._update_buttons()
+
+    def clear_all(self):
+        self.list.clear()
+        self.items.clear()
+        self._preview_cache.clear()
+        self._on_selection()
+        self._update_buttons()
+
+    # drag and drop
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            self.add_paths(paths)
+            event.acceptProposedAction()
