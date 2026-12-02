@@ -3,6 +3,8 @@
 A lightweight desktop app that turns single photos or whole folders into clean,
 Polaroid-style framed images, exported as transparent PNGs.
 
+![Polaroid Generator screenshot](docs/screenshot.png)
+
 - **Dynamic mode**: the frame adapts to each photo's aspect ratio. Nothing is cropped,
   borders stay proportionally consistent, and the bottom border stays thick.
 - **Strict mode**: every Polaroid has the same shape (Classic, Square, 3:4, 2:3, 4:3,
