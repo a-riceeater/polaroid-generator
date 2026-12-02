@@ -23,7 +23,7 @@ _RANGES = {
 
 
 def _section(title: str) -> QLabel:
-    label = QLabel(title)
+    label = QLabel(title.upper())
     label.setObjectName("sectionTitle")
     return label
 
