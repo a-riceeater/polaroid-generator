@@ -201,3 +201,133 @@ class SettingsPanel(QScrollArea):
         for w in (self.shadow_opacity, self.shadow_blur, self.shadow_x, self.shadow_y):
             w.valueChanged.connect(self._changed)
             self.lay.addWidget(w)
+
+    def _build_output(self):
+        self.lay.addWidget(_section("Output"))
+        self.size_mode = _combo({"longest": "Longest edge", "exact": "Exact frame size",
+                                 "original": "Original photo resolution"})
+        self.size_mode.currentIndexChanged.connect(self._out_changed)
+        self.lay.addLayout(_row("Size", self.size_mode))
+
+        self.longest = QSpinBox()
+        self.longest.setRange(64, 20000)
+        self.longest.setSuffix(" px")
+        self.longest_row = QWidget()
+        self.longest_row.setLayout(_row("Longest edge", self.longest))
+        self.lay.addWidget(self.longest_row)
+
+        self.exact_w, self.exact_h = QSpinBox(), QSpinBox()
+        for spin in (self.exact_w, self.exact_h):
+            spin.setRange(64, 20000)
+        self.exact_row = QWidget()
+        self.exact_row.setLayout(_row("Size (px)", self.exact_w, QLabel("×"), self.exact_h))
+        self.lay.addWidget(self.exact_row)
+        self.size_hint = QLabel()
+        self.size_hint.setObjectName("hint")
+        self.size_hint.setWordWrap(True)
+        self.lay.addWidget(self.size_hint)
+        for spin in (self.longest, self.exact_w, self.exact_h):
+            spin.setKeyboardTracking(False)
+            spin.valueChanged.connect(self._out_changed)
+
+        self.suffix = QLineEdit()
+        self.suffix.setPlaceholderText("(none)")
+        self.suffix.editingFinished.connect(self._out_changed)
+        self.lay.addLayout(_row("Filename suffix", self.suffix))
+
+        self.out_dir = QLineEdit()
+        self.out_dir.setPlaceholderText("Same folder as each source")
+        self.out_dir.setReadOnly(True)
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(self._browse_output)
+        clear = QPushButton("×")
+        clear.setFixedWidth(28)
+        clear.setToolTip("Write next to each source image")
+        clear.clicked.connect(lambda: (self.out_dir.clear(), self._out_changed()))
+        self.lay.addWidget(QLabel("Output folder"))
+        self.lay.addLayout(_row(self.out_dir, browse, clear))
+
+        self.preserve = QCheckBox("Preserve source folder structure")
+        self.recursive = QCheckBox("Include subfolders when adding folders")
+        for w in (self.preserve, self.recursive):
+            w.toggled.connect(self._out_changed)
+            self.lay.addWidget(w)
+
+    # --- values in / out -----------------------------------------------------
+    def frame(self) -> FrameSettings:
+        return FrameSettings(
+            mode=self.mode.currentData(),
+            aspect_preset=self.aspect.currentData(),
+            custom_ratio_w=self.custom_w.value(),
+            custom_ratio_h=self.custom_h.value(),
+            aspect_target=self.target.currentData(),
+            border_unit=self.unit.currentData(),
+            border_top=self.border_top.value(),
+            border_side=self.border_side.value(),
+            border_bottom=self.border_bottom.value(),
+            frame_color=self.color.color(),
+            corner_radius=self.radius.value(),
+            shadow_opacity=self.shadow_opacity.value(),
+            shadow_blur=self.shadow_blur.value(),
+            shadow_offset_x=self.shadow_x.value(),
+            shadow_offset_y=self.shadow_y.value(),
+            texture=self.texture.isChecked(),
+            texture_strength=self.texture_strength.value(),
+            inset_shadow=self.inset.isChecked(),
+            inset_shadow_strength=self.inset_strength.value(),
+        )
+
+    def set_frame(self, fs: FrameSettings):
+        self._loading = True
+        try:
+            _select(self.mode, fs.mode)
+            _select(self.aspect, fs.aspect_preset)
+            self.custom_w.setValue(fs.custom_ratio_w)
+            self.custom_h.setValue(fs.custom_ratio_h)
+            _select(self.target, fs.aspect_target)
+            _select(self.unit, fs.border_unit)
+            self._apply_unit_ranges(fs.border_unit)
+            self.border_top.set_value(fs.border_top)
+            self.border_side.set_value(fs.border_side)
+            self.border_bottom.set_value(fs.border_bottom)
+            self.color.set_color(fs.frame_color)
+            self.radius.set_value(fs.corner_radius)
+            self.shadow_opacity.set_value(fs.shadow_opacity)
+            self.shadow_blur.set_value(fs.shadow_blur)
+            self.shadow_x.set_value(fs.shadow_offset_x)
+            self.shadow_y.set_value(fs.shadow_offset_y)
+            self.texture.setChecked(fs.texture)
+            self.texture_strength.set_value(fs.texture_strength)
+            self.inset.setChecked(fs.inset_shadow)
+            self.inset_strength.set_value(fs.inset_shadow_strength)
+        finally:
+            self._loading = False
+        self._sync_visibility()
+        self._sync_preset_combo()
+
+    def output(self) -> OutputSettings:
+        return OutputSettings(
+            size_mode=self.size_mode.currentData(),
+            longest_edge=self.longest.value(),
+            exact_width=self.exact_w.value(),
+            exact_height=self.exact_h.value(),
+            suffix=self.suffix.text(),
+            output_dir=self.out_dir.text(),
+            preserve_structure=self.preserve.isChecked(),
+            recursive=self.recursive.isChecked(),
+        )
+
+    def set_output(self, out: OutputSettings):
+        self._loading = True
+        try:
+            _select(self.size_mode, out.size_mode)
+            self.longest.setValue(out.longest_edge)
+            self.exact_w.setValue(out.exact_width)
+            self.exact_h.setValue(out.exact_height)
+            self.suffix.setText(out.suffix)
+            self.out_dir.setText(out.output_dir)
+            self.preserve.setChecked(out.preserve_structure)
+            self.recursive.setChecked(out.recursive)
+        finally:
+            self._loading = False
+        self._sync_visibility()
