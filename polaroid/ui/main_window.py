@@ -304,3 +304,151 @@ class MainWindow(QMainWindow):
         if paths:
             self.add_paths(paths)
             event.acceptProposedAction()
+
+    # --- selection & settings ------------------------------------------------
+    def _current_item(self) -> Item | None:
+        li = self.list.currentItem()
+        if li is None or not li.isSelected():
+            selected = self.list.selectedItems()
+            li = selected[0] if selected else None
+        return self.items.get(li.data(KEY_ROLE)) if li else None
+
+    def _frame_for(self, item: Item | None) -> FrameSettings:
+        return item.override if item and item.override is not None else self.global_frame
+
+    def _on_selection(self):
+        item = self._current_item()
+        self.panel.set_scope(item.name if item else None, bool(item and item.override))
+        self.panel.set_frame(self._frame_for(item))
+        self.panel.set_crop_zoom(item.crop.zoom if item else 1.0)
+        self._update_buttons()
+        self._schedule_preview()
+
+    def _on_frame_changed(self, fs: FrameSettings):
+        item = self._current_item()
+        if item and item.override is not None:
+            item.override = fs
+        else:
+            self.global_frame = fs
+        self._schedule_preview()
+        self._session_timer.start()
+
+    def _on_output_changed(self, out: OutputSettings):
+        self.output = out
+        self._schedule_preview()
+        self._session_timer.start()
+
+    def _on_override(self, checked: bool):
+        item = self._current_item()
+        if item is None:
+            return
+        item.override = replace(self.panel.frame()) if checked else None
+        if not checked:
+            self.panel.set_frame(self.global_frame)
+        self._refresh_item_text(_norm(item.path))
+        self._schedule_preview()
+
+    # --- crop ----------------------------------------------------------------
+    def _crop_target(self):
+        """Current item if manual cropping applies to it, else None."""
+        item = self._current_item()
+        if item is None or item.info is None or self._last_result is None:
+            return None
+        if self._frame_for(item).mode != "strict":
+            return None
+        return item
+
+    def _set_crop(self, item: Item, crop: CropState):
+        item.crop = crop
+        self.panel.set_crop_zoom(crop.zoom)
+        self._schedule_preview()
+
+    def _on_pan(self, dx: float, dy: float):
+        item = self._crop_target()
+        if item:
+            aspect = self._last_result.spec.photo_aspect
+            self._set_crop(item, apply_pan(item.crop, item.info.width, item.info.height,
+                                           aspect, dx, dy))
+
+    def _on_zoom_factor(self, factor: float):
+        item = self._crop_target()
+        if item:
+            self._set_crop(item, apply_zoom(item.crop, factor))
+
+    def _on_zoom_value(self, zoom: float):
+        item = self._current_item()
+        if item:
+            self._set_crop(item, replace(item.crop, zoom=zoom))
+
+    def _on_crop_reset(self):
+        item = self._current_item()
+        if item:
+            self._set_crop(item, CropState())
+
+    # --- preview -------------------------------------------------------------
+    def _schedule_preview(self):
+        self._preview_timer.start()
+
+    def _on_preview_resized(self):
+        if self._last_result is not None:
+            have = max(self._last_result.image.size)
+            if abs(self.preview.render_target() - have) > 48:
+                self._schedule_preview()
+
+    def _request_preview(self):
+        item = self._current_item()
+        self.preview.set_crop_enabled(bool(item and self._frame_for(item).mode == "strict"))
+        if item is None:
+            self._last_result = None
+            self.preview.clear() if not self.items else self.preview.clear("Select an image")
+            return
+        if item.error:
+            self.preview.clear(f"Cannot read {item.name}\n{item.error}")
+            return
+        if item.info is None:
+            return  # thumbnail task will trigger the preview once info is known
+        if self._render_running:
+            self._render_dirty = True
+            return
+        self._render_running, self._render_dirty = True, False
+        self._token += 1
+        task = PreviewTask(
+            self._token, item.path, (item.info.width, item.info.height),
+            self._preview_cache.get(item.path), replace(self._frame_for(item)),
+            replace(self.output), replace(item.crop), self.preview.render_target())
+        task.signals.done.connect(self._on_preview_done)
+        task.signals.failed.connect(self._on_preview_failed)
+        self._start(self.preview_pool, task)
+
+    def _on_preview_done(self, payload):
+        _token, path, source, result, qimg = payload
+        self._render_running = False
+        self._preview_cache[path] = source
+        self._preview_cache.move_to_end(path)
+        while len(self._preview_cache) > PREVIEW_CACHE:
+            self._preview_cache.popitem(last=False)
+
+        item = self._current_item()
+        if item is not None and item.path == path and not self._render_dirty:
+            self._last_result = result
+            self.panel.ref_length = min(result.spec.photo_w, result.spec.photo_h)
+            fw, fh = result.frame_size
+            cw, ch = result.output_size
+            caption = f"{fw} × {fh} px"
+            if (cw, ch) != (fw, fh):
+                caption += f"  (PNG {cw} × {ch} with shadow)"
+            dpr = self.preview.devicePixelRatioF()
+            qimg.setDevicePixelRatio(dpr)
+            self.preview.set_result(qimg, result.layout.photo, caption + " · Preview")
+        elif item is not None and item.path == path:
+            self._last_result = result  # keep pan math working mid-drag
+        if self._render_dirty or (item is not None and item.path != path):
+            self._request_preview()
+
+    def _on_preview_failed(self, _token, message):
+        self._render_running = False
+        if self._render_dirty:
+            self._request_preview()
+            return
+        item = self._current_item()
+        self.preview.clear(f"Preview failed\n{message}" if item else "")
