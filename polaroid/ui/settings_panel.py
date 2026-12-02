@@ -331,3 +331,135 @@ class SettingsPanel(QScrollArea):
         finally:
             self._loading = False
         self._sync_visibility()
+
+    def set_scope(self, name: str | None, has_override: bool):
+        self.scope_label.setText(f"Selected: {name}" if name else "No image selected")
+        self.override.setEnabled(name is not None)
+        self.override.blockSignals(True)
+        self.override.setChecked(has_override)
+        self.override.blockSignals(False)
+
+    def set_crop_zoom(self, zoom: float):
+        self.zoom.set_value(zoom)
+
+    # --- reactions -----------------------------------------------------------
+    def _changed(self, *_):
+        if self._loading:
+            return
+        self._sync_visibility()
+        self._sync_preset_combo()
+        self.frameChanged.emit(self.frame())
+
+    def _out_changed(self, *_):
+        if self._loading:
+            return
+        self._sync_visibility()
+        self.outputChanged.emit(self.output())
+
+    def _on_override(self, checked: bool):
+        self.overrideToggled.emit(checked)
+
+    def _length_rows(self):
+        return [(self.border_top, "border"), (self.border_side, "border"),
+                (self.border_bottom, "border"), (self.radius, "radius"),
+                (self.shadow_blur, "blur"), (self.shadow_x, "offset"),
+                (self.shadow_y, "offset")]
+
+    def _apply_unit_ranges(self, unit: str):
+        self._unit = unit
+        suffix = "%" if unit == "pct" else "px"
+        for row, kind in self._length_rows():
+            lo, hi, _step, _dec = _RANGES[kind][unit]
+            row.set_range(lo, hi, suffix)
+
+    def _on_unit(self, *_):
+        new = self.unit.currentData()
+        if self._loading or new == self._unit:
+            return
+        ref = max(1.0, self.ref_length)
+        k = ref / 100.0 if new == "px" else 100.0 / ref
+        values = [row.value() * k for row, _ in self._length_rows()]
+        self._loading = True
+        self._apply_unit_ranges(new)
+        for (row, _), v in zip(self._length_rows(), values):
+            row.set_value(round(v, 1))
+        self._loading = False
+        self._changed()
+
+    def _sync_visibility(self):
+        strict = self.mode.currentData() == "strict"
+        self.strict_box.setVisible(strict)
+        self.custom_row.setVisible(self.aspect.currentData() == "custom")
+        self.texture_strength.setEnabled(self.texture.isChecked())
+        self.inset_strength.setEnabled(self.inset.isChecked())
+        size = self.size_mode.currentData()
+        self.longest_row.setVisible(size == "longest")
+        self.exact_row.setVisible(size == "exact")
+        hints = {
+            "longest": "Applies to the Polaroid; shadow padding is added around it.",
+            "exact": ("Strict mode: the Polaroid is exactly this size (overrides the shape)."
+                      " Dynamic mode: it fits within this size."),
+            "original": "The photo area keeps the source's pixel resolution.",
+        }
+        self.size_hint.setText(hints.get(size, ""))
+
+    # --- presets -------------------------------------------------------------
+    def refresh_presets(self):
+        self.preset.blockSignals(True)
+        self.preset.clear()
+        builtin = True
+        for name in self.store.names():
+            if builtin and not self.store.is_builtin(name):
+                self.preset.insertSeparator(self.preset.count())
+                builtin = False
+            self.preset.addItem(name, name)
+        self.preset.blockSignals(False)
+        self._sync_preset_combo()
+
+    def _sync_preset_combo(self):
+        name = self.store.match(self.frame())
+        idx = self.preset.findData(name) if name else -1
+        self.preset.setCurrentIndex(idx)
+        self.delete_btn.setEnabled(bool(name) and not self.store.is_builtin(name))
+
+    def _on_preset(self, index: int):
+        name = self.preset.itemData(index)
+        data = self.store.get(name) if name else None
+        if data is None:
+            return
+        self.set_frame(self.frame().with_appearance(data))
+        self.frameChanged.emit(self.frame())
+
+    def _save_preset(self):
+        name, ok = QInputDialog.getText(self, "Save Preset", "Preset name:")
+        name = name.strip()
+        if not ok or not name:
+            return
+        if self.store.is_builtin(name):
+            QMessageBox.warning(self, "Save Preset", f"“{name}” is a built-in preset name.")
+            return
+        if name in self.store.user_presets() and QMessageBox.question(
+                self, "Save Preset", f"Replace the existing preset “{name}”?") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.store.save(name, self.frame())
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Save Preset", str(exc))
+            return
+        self.refresh_presets()
+
+    def _delete_preset(self):
+        name = self.preset.currentData()
+        if not name or self.store.is_builtin(name):
+            return
+        if QMessageBox.question(self, "Delete Preset", f"Delete preset “{name}”?") \
+                == QMessageBox.StandardButton.Yes:
+            self.store.delete(name)
+            self.refresh_presets()
+
+    def _browse_output(self):
+        folder = QFileDialog.getExistingDirectory(self, "Output folder", self.out_dir.text())
+        if folder:
+            self.out_dir.setText(folder)
+            self._out_changed()
