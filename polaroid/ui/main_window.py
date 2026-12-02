@@ -452,3 +452,133 @@ class MainWindow(QMainWindow):
             return
         item = self._current_item()
         self.preview.clear(f"Preview failed\n{message}" if item else "")
+
+    # --- export --------------------------------------------------------------
+    def _jobs(self, selected_only: bool) -> list[Job]:
+        if selected_only:
+            keys = [li.data(KEY_ROLE) for li in self.list.selectedItems()]
+        else:
+            keys = [self.list.item(i).data(KEY_ROLE) for i in range(self.list.count())]
+        jobs = []
+        for key in keys:
+            item = self.items.get(key)
+            if item and not item.error:
+                jobs.append(Job(item.path, replace(self._frame_for(item)),
+                                replace(item.crop), item.root))
+        return jobs
+
+    def export(self, selected_only: bool):
+        if self._export is not None:
+            return
+        jobs = self._jobs(selected_only)
+        if not jobs:
+            self._status("Nothing to export.")
+            return
+        out = self.panel.output()
+        if out.output_dir and not os.path.isdir(out.output_dir):
+            try:
+                os.makedirs(out.output_dir, exist_ok=True)
+            except OSError as exc:
+                QMessageBox.warning(self, "Export", f"Cannot create output folder:\n{exc}")
+                return
+        self._save_session()
+        self._export_errors: list[str] = []
+        self._export_last: str | None = None
+        self._export = ExportThread(jobs, out, self)
+        self._export.progress.connect(self._on_export_progress)
+        self._export.finished_all.connect(self._on_export_done)
+        self.progress.setRange(0, len(jobs))
+        self.progress.setValue(0)
+        self.progress.show()
+        self.btn_cancel.show()
+        self._status(f"Exporting {len(jobs)} image{'s' if len(jobs) != 1 else ''}…")
+        self._update_buttons()
+        self._export.start()
+
+    def cancel_export(self):
+        if self._export is not None:
+            self._export.cancel()
+            self.btn_cancel.setEnabled(False)
+            self._status("Cancelling…")
+
+    def _on_export_progress(self, done: int, total: int, result):
+        self.progress.setValue(done)
+        if result.ok:
+            self._export_last = result.output
+        elif result.error != "cancelled":
+            self._export_errors.append(f"{Path(result.source).name}: {result.error}")
+        self._status(f"Exported {done} / {total}")
+
+    def _on_export_done(self, results):
+        thread, self._export = self._export, None
+        if thread is not None:
+            thread.wait()
+            thread.deleteLater()
+        self.progress.hide()
+        self.btn_cancel.hide()
+        self.btn_cancel.setEnabled(True)
+        ok = sum(r.ok for r in results)
+        cancelled = sum(r.error == "cancelled" for r in results)
+        msg = f"Exported {ok} of {len(results)}"
+        if cancelled:
+            msg += f" · {cancelled} cancelled"
+        if self._export_last:
+            msg += f" · {Path(self._export_last).parent}"
+        self._status(msg)
+        self._update_buttons()
+        if self._export_errors:
+            QMessageBox.warning(
+                self, "Export finished with errors",
+                f"{len(self._export_errors)} image(s) failed:\n\n"
+                + "\n".join(self._export_errors[:20]))
+
+    # --- misc ----------------------------------------------------------------
+    def _update_buttons(self):
+        busy = self._export is not None
+        has_items = self.list.count() > 0
+        has_sel = bool(self.list.selectedItems())
+        self.btn_remove.setEnabled(has_sel and not busy)
+        self.btn_clear.setEnabled(has_items and not busy)
+        self.btn_export_sel.setEnabled(has_sel and not busy)
+        self.btn_export_all.setEnabled(has_items and not busy)
+        self.btn_files.setEnabled(not busy)
+        self.btn_folder.setEnabled(not busy)
+
+    def _status(self, text: str):
+        self.status_label.setText(text)
+
+    def _restore_session(self):
+        data = load_session()
+        self.global_frame = FrameSettings.from_dict(data.get("frame"))
+        self.output = OutputSettings.from_dict(data.get("output"))
+        self.panel.set_frame(self.global_frame)
+        self.panel.set_output(self.output)
+        geom = data.get("geometry")
+        if geom:
+            self.restoreGeometry(QByteArray.fromBase64(geom.encode()))
+        sizes = data.get("splitter")
+        if isinstance(sizes, list) and len(sizes) == 3:
+            self.splitter.setSizes([int(s) for s in sizes])
+
+    def _save_session(self):
+        save_session({
+            "frame": self.global_frame.to_dict(),
+            "output": self.panel.output().to_dict(),
+            "geometry": bytes(self.saveGeometry().toBase64()).decode(),
+            "splitter": self.splitter.sizes(),
+        })
+
+    def closeEvent(self, event):
+        if self._export is not None:
+            if QMessageBox.question(self, "Export running",
+                                    "An export is still running. Cancel it and quit?") \
+                    != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self._export.cancel()
+            self._export.wait()
+        self._save_session()
+        self.thumb_pool.clear()
+        self.thumb_pool.waitForDone(2000)
+        self.preview_pool.waitForDone(2000)
+        super().closeEvent(event)
