@@ -28,8 +28,14 @@ def _section(title: str) -> QLabel:
     return label
 
 
+def _shrinkable(combo: QComboBox) -> QComboBox:
+    combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(8)
+    return combo
+
+
 def _combo(items: dict[str, str]) -> QComboBox:
-    combo = QComboBox()
+    combo = _shrinkable(QComboBox())
     for key, text in items.items():
         combo.addItem(text, key)
     return combo
@@ -107,7 +113,7 @@ class SettingsPanel(QScrollArea):
 
     def _build_preset(self):
         self.lay.addWidget(_section("Preset"))
-        self.preset = QComboBox()
+        self.preset = _shrinkable(QComboBox())
         self.preset.setPlaceholderText("Custom")
         self.preset.activated.connect(self._on_preset)
         self.lay.addWidget(self.preset)
@@ -162,7 +168,10 @@ class SettingsPanel(QScrollArea):
 
     def _build_borders(self):
         self.lay.addWidget(_section("Borders"))
-        self.unit = _combo({"pct": "% of photo short side", "px": "Pixels (at output size)"})
+        self.unit = _combo({"pct": "Percent", "px": "Pixels"})
+        self.unit.setToolTip("Percent: relative to the photo's shorter side, consistent across"
+                             " images.
+Pixels: absolute, measured at output resolution.")
         self.unit.currentIndexChanged.connect(self._on_unit)
         self.lay.addLayout(_row("Units", self.unit))
         self.border_top = SliderRow("Top border", 0, 60)
